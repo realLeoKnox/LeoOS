@@ -38,7 +38,11 @@ static int frame_ws(esp_transport_handle_t w,char *data,int *op,int timeout){
     data[n]=0;
     return n;
 }
-static void handle_mcp(esp_transport_handle_t w,const char *sid,cJSON *root){
+#include "voice_tool.h"
+#include "weather_tool.h"
+static void handle_mcp(esp_transport_handle_t w,const char *sid,cJSON *root,bool recognized){
+    const char *session=field(root,"session_id");
+    if(*session && strcmp(session,sid))return;
     cJSON *payload=cJSON_GetObjectItemCaseSensitive(root,"payload");
     if(!cJSON_IsObject(payload)) return;
     cJSON *req_id=cJSON_GetObjectItemCaseSensitive(payload,"id");
@@ -75,6 +79,8 @@ static void handle_mcp(esp_transport_handle_t w,const char *sid,cJSON *root){
         cJSON_AddStringToObject(p_wk,"description","true 返回目标日期所在整周（周一至周日）的全部课程，false 只返回单日");
         cJSON_AddBoolToObject(p_wk,"default",false);
         cJSON_AddItemToArray(tools,tool);
+        register_voice_tool(tools);
+        register_weather_tool(tools);
     }else if(!strcmp(method,"tools/call")){
         cJSON *params=cJSON_GetObjectItemCaseSensitive(payload,"params");
         const char *tname=field(params,"name");
@@ -95,6 +101,11 @@ static void handle_mcp(esp_transport_handle_t w,const char *sid,cJSON *root){
             cJSON_AddItemToArray(content,item);
             cJSON_AddBoolToObject(res,"isError",false);
             free(text);
+        }else if(!strcmp(tname,"weather.get_forecast")){
+            ESP_LOGI(TAGV,"mcp weather requested active=%d",recognized && voice_session_active());
+            call_weather_tool(rpc,args,recognized && voice_session_active());
+        }else if(!strcmp(tname,"leoos.control")){
+            call_voice_tool(rpc,args,recognized && voice_session_active());
         }else{
             cJSON *err=cJSON_AddObjectToObject(rpc,"error");
             cJSON_AddNumberToObject(err,"code",-32602);
@@ -212,6 +223,7 @@ static void converse(void){
 begin_listen:
     if(abort_chat || !enabled || ++rounds>6 || clock_ms()>=limit) goto done;
     int round_played=0;
+    bool recognized=false;
     // Discard I2S DMA backlog from before the prompt and speaker tail.
     if(!capture(1920) || !listen_ws(ws,sid,true)) goto done;
     listening=true;playing=false;
@@ -225,7 +237,7 @@ begin_listen:
             cJSON *j=cJSON_Parse(buf);
             const char *type=field(j,"type"),*state=field(j,"state");
             if(!strcmp(type,"mcp")){
-                handle_mcp(ws,sid,j);
+                handle_mcp(ws,sid,j,recognized);
                 if(!listening && !playing) deadline=clock_ms()+18000;
                 cJSON_Delete(j);
                 continue;
@@ -233,7 +245,8 @@ begin_listen:
             bool finish=!strcmp(type,"goodbye");
             bool again=false;
             if(!strcmp(type,"stt")){
-                ESP_LOGI(TAGV,"speech recognized=%d",*field(j,"text")!=0);
+                recognized=*field(j,"text")!=0;
+                ESP_LOGI(TAGV,"speech recognized=%d",recognized);
                 listening=false;display(V_THINK,NULL);deadline=clock_ms()+18000;
             }else if(!strcmp(type,"tts")){
                 listening=false;

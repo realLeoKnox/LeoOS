@@ -19,8 +19,8 @@ button:disabled{opacity:.6}div{display:flex;align-items:center;position:relative
 <label for="name" id="nameLabel">网络名称</label><input id="name" autocapitalize="none" spellcheck="false" maxlength="32">
 <label for="pwd">WiFi 密码</label><div><input id="pwd" type="password" autocomplete="new-password" maxlength="63" required><button type="button" id="show">显示</button></div>
 <button id="submit">连接并保存</button><p id="msg" role="status"></p>
-</form><small>支持 WPA2 和 WPA3 个人网络。连接成功后才会替换旧配置。</small>
-<footer><p>提交后热点会关闭，请看课表屏幕确认结果。按遥控器返回键可取消配网。</p></footer></main>
+</form><small>支持 WPA2 和 WPA3 个人网络。成功后自动保存，最多记住 6 个网络。同名网络更新密码，列表已满时新增网络会替换最久未连接的一项。</small>
+<footer><p>提交后热点会关闭，请看课表屏幕确认结果。按板上 KEY3可取消配网。</p></footer></main>
 <script>
 const $=id=>document.getElementById(id),net=$('net'),ssid=$('name'),pwd=$('pwd'),msg=$('msg');
 fetch('/networks',{cache:'no-store'}).then(r=>r.json()).then(names=>{

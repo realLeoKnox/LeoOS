@@ -1,5 +1,8 @@
 #include "provision.h"
-#include "credentials.h"
+#include "ble_setup.h"
+static bool bluetooth;
+bool net_ble(void){return bluetooth;}
+#include "wifi_profiles.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -19,6 +22,16 @@
 #define AP_SECONDS 300
 static const char *TAG="setup";
 static network_t saved,trial;
+_Static_assert((int)WIFI_SLOTS==(int)NET_MAX_SAVED,"WiFi list size");
+static WifiProfiles profiles;
+static unsigned attempt;
+static bool stored,confirmed;
+int net_saved_count(void){return profiles.count;}
+int net_connected_index(void){return net_online() && confirmed?0:-1;}
+void net_saved_name(int index,char out[33]){
+    memset(out,0,33);
+    if((unsigned)index<profiles.count)memcpy(out,profiles.entry[index].ssid,32);
+}
 static esp_netif_t *sta;
 static QueueHandle_t incoming;
 static EventGroupHandle_t events;
@@ -39,7 +52,7 @@ int net_remaining(void){
     return left>0?(int)((left+999)/1000):0;
 }
 bool net_online(void){
-    return (phase==NET_NORMAL || phase==NET_SAVED) &&
+    return confirmed && (phase==NET_NORMAL || phase==NET_SAVED) &&
            (xEventGroupGetBits(events)&IP_READY);
 }
 static void event(void *arg,esp_event_base_t base,int32_t id,void *data){
@@ -53,7 +66,7 @@ static void event(void *arg,esp_event_base_t base,int32_t id,void *data){
 }
 static void stop_radio(void){
     if(running) esp_wifi_stop();
-    running=false;
+    running=false;confirmed=false;
     retry_at=0;
     xEventGroupClearBits(events,IP_READY|RETRY);
 }
@@ -71,31 +84,64 @@ static bool start_sta(const network_t *net){
     if(esp_wifi_connect()!=ESP_OK) retry_at=ms()+1500;
     return true;
 }
-static bool persist(void){
+static bool persist(const network_t *verified){
+    if(stored && !memcmp(verified,profiles.entry,sizeof *verified))return true;
+    WifiProfiles updated=profiles;
+    profiles_promote(&updated,verified);
     nvs_handle_t h;
-    if(nvs_open("timetable",NVS_READWRITE,&h)!=ESP_OK) return false;
-    esp_err_t e=nvs_set_blob(h,"network",&trial,sizeof trial);
-    if(e==ESP_OK) e=nvs_commit(h);
+    if(nvs_open("timetable",NVS_READWRITE,&h)!=ESP_OK)return false;
+    esp_err_t e=nvs_set_blob(h,"wifi_v1",&updated,sizeof updated);
+    if(e==ESP_OK)e=nvs_commit(h);
     nvs_close(h);
-    return e==ESP_OK;
+    if(e!=ESP_OK)return false;
+    profiles=updated;stored=true;
+    ESP_LOGI(TAG,"profiles committed count=%u",(unsigned)profiles.count);
+    return true;
 }
 static void load_saved(void){
     nvs_handle_t h;
     if(nvs_open("timetable",NVS_READONLY,&h)==ESP_OK){
-        size_t n=sizeof saved;
-        esp_err_t e=nvs_get_blob(h,"network",&saved,&n);
+        size_t n=sizeof profiles;
+        if(nvs_get_blob(h,"wifi_v1",&profiles,&n)==ESP_OK && n==sizeof profiles && profiles_valid(&profiles)){
+            saved=profiles.entry[0];stored=true;nvs_close(h);return;
+        }
+        memset(&profiles,0,sizeof profiles);
+        n=sizeof saved;
+        if(nvs_get_blob(h,"network",&saved,&n)!=ESP_OK || n!=sizeof saved)memset(&saved,0,sizeof saved);
         nvs_close(h);
-        if(e==ESP_OK && n==sizeof saved && saved.ssid[0]) return;
     }
-    // The preceding firmware stored the STA config using the IDF WiFi driver.
-    wifi_config_t old={0};
-    if(esp_wifi_get_config(WIFI_IF_STA,&old)==ESP_OK &&
-       strncmp((char*)old.sta.ssid,"YOUR_WIFI_SSID",32)!=0){
-        memcpy(saved.ssid,old.sta.ssid,32);
-        memcpy(saved.password,old.sta.password,64);
+    if(!saved.ssid[0]){
+        wifi_config_t old={0};
+        if(esp_wifi_get_config(WIFI_IF_STA,&old)==ESP_OK &&
+           strncmp((char*)old.sta.ssid,"YOUR_WIFI_SSID",32)!=0){
+            memcpy(saved.ssid,old.sta.ssid,32);
+            memcpy(saved.password,old.sta.password,64);
+        }
     }
+    if(saved.ssid[0])profiles_promote(&profiles,&saved);
+}
+static void try_profile(unsigned index){
+    attempt=index;
+    first_try=ms();
+    ESP_LOGI(TAG,"auto attempt %u/%u",index+1,(unsigned)profiles.count);
+    start_sta(&profiles.entry[index]);
+}
+bool net_select(int index){
+    if(phase!=NET_NORMAL || (unsigned)index>=profiles.count)return false;
+    boot_check=false;
+    trial=profiles.entry[index];
+    phase=NET_VERIFY;deadline=ms()+25000;
+    ESP_LOGI(TAG,"manual attempt %d/%u",index+1,(unsigned)profiles.count);
+    if(!start_sta(&trial))deadline=ms();
+    return true;
+}
+static bool joined(const network_t *net,wifi_ap_record_t *ap,esp_netif_ip_info_t *info){
+    return esp_wifi_sta_get_ap_info(ap)==ESP_OK &&
+        !strncmp((char*)ap->ssid,(const char*)net->ssid,32) &&
+        esp_netif_get_ip_info(sta,info)==ESP_OK && info->ip.addr;
 }
 static void scan(void){
+    ble_scan_snapshot(NULL,0);
     wifi_ap_record_t *list=calloc(24,sizeof(*list));
     cJSON *array=cJSON_CreateArray();
     uint16_t count=24;
@@ -107,6 +153,7 @@ static void scan(void){
 
         if(array && list && esp_wifi_scan_start(&cfg,true)==ESP_OK &&
            esp_wifi_scan_get_ap_records(&count,list)==ESP_OK){
+            ble_scan_snapshot(list,count);
             for(int i=0;i<count;i++){
                 const char *s=(char*)list[i].ssid;
                 int a=list[i].authmode;
@@ -160,13 +207,19 @@ static void close_portal(void){
     if(server){httpd_stop(server);server=NULL;}
     if(names){cJSON_free(names);names=NULL;}
     xQueueReset(incoming);
-    memset(pin,0,sizeof pin);
     stop_radio();
 }
+static void end_ble(void){
+    ble_setup_stop();
+    bluetooth=false;
+    memset(pin,0,sizeof pin);
+}
 static void restore(bool error){
+    end_ble();
     close_portal();
     memset(&trial,0,sizeof trial);
     phase=error?NET_ERROR:NET_NORMAL;
+    attempt=0;first_try=ms();
     if(saved.ssid[0] && !start_sta(&saved)) phase=NET_ERROR;
     deadline=ms()+4500;
     ESP_LOGI(TAG,"portal closed; previous network retained");
@@ -202,6 +255,9 @@ void net_open(void){
     for(int i=0;i<3;i++) if(httpd_register_uri_handler(server,&routes[i])!=ESP_OK){
         restore(true);return;
     }
+    char name[16];
+    snprintf(name,sizeof name,"PROV_%02X%02X",mac[4],mac[5]);
+    bluetooth=ble_setup_start(name,pin,incoming);
     phase=NET_PORTAL;
     deadline=ms()+AP_SECONDS*1000;
     ESP_LOGI(TAG,"portal ready");
@@ -222,8 +278,9 @@ void net_init(void){
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,event,NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,event,NULL));
-    if(!saved.ssid[0] || !start_sta(&saved)){net_open();return;}
-    boot_check=true;first_try=ms();
+    ESP_LOGI(TAG,"profiles loaded count=%u legacy=%d",(unsigned)profiles.count,!stored && profiles.count!=0);
+    if(!profiles.count){net_open();return;}
+    boot_check=true;try_profile(0);
 }
 bool net_poll(void){
     EventBits_t bits=xEventGroupGetBits(events);
@@ -248,21 +305,51 @@ bool net_poll(void){
     if(phase==NET_VERIFY){
         wifi_ap_record_t ap;
         esp_netif_ip_info_t info;
-        if((bits&IP_READY) && esp_wifi_sta_get_ap_info(&ap)==ESP_OK &&
-           !strncmp((char*)ap.ssid,(char*)trial.ssid,32) && esp_netif_get_ip_info(sta,&info)==ESP_OK && info.ip.addr){
-            if(!persist()){restore(true);return true;}
+        if((bits&IP_READY) && joined(&trial,&ap,&info)){
+            if(!persist(&trial)){restore(true);return true;}
+            attempt=0;confirmed=true;boot_check=false;
             saved=trial;memset(&trial,0,sizeof trial);
-            phase=NET_SAVED;deadline=now+3000;
+            ble_setup_saved(&ap,info.ip.addr);
+            phase=NET_SAVED;deadline=now+6000;
             ESP_LOGI(TAG,"new network saved after DHCP");
             return true;
         }
         if(now>=deadline){restore(true);return true;}
     }else if((phase==NET_ERROR || phase==NET_SAVED) && now>=deadline){
-        phase=NET_NORMAL;return true;
+        end_ble();phase=NET_NORMAL;return true;
     }
-    if(bits&IP_READY){boot_check=false;retry_at=0;}
-    else if(boot_check && now-first_try>=30000){net_open();return true;}
-    else if(running){
+    if(bits&IP_READY){
+        retry_at=0;
+        if(phase==NET_NORMAL && !confirmed && profiles.count){
+            wifi_ap_record_t ap;
+            esp_netif_ip_info_t info;
+            network_t net=profiles.entry[attempt];
+            if(joined(&net,&ap,&info)){
+                if(!persist(&net)){
+                    ESP_LOGW(TAG,"profile storage unavailable, using RAM");
+                    profiles_promote(&profiles,&net);stored=false;
+                }
+                saved=net;attempt=0;confirmed=true;boot_check=false;
+                ESP_LOGI(TAG,"auto connected count=%u",(unsigned)profiles.count);
+                return true;
+            }
+            xEventGroupClearBits(events,IP_READY);
+            retry_at=now+1500;
+        }
+        return false;
+    }
+    if(phase==NET_NORMAL && profiles.count){
+        if(confirmed){confirmed=false;first_try=now;}
+        int window=profiles.count==1?30000:18000;
+        if(now-first_try>=window){
+            int next=profile_next(attempt,profiles.count,boot_check);
+            if(next<0){net_open();return true;}
+            if(profiles.count>1 || !running)try_profile(next);
+            else {first_try=now;if(!retry_at)retry_at=now+100;}
+            return true;
+        }
+    }
+    if(running){
         if(bits&RETRY){
             xEventGroupClearBits(events,RETRY);
             if(!retry_at) retry_at=now+1500;

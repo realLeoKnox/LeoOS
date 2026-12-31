@@ -1,4 +1,6 @@
 #include "voice.h"
+#include "voice_command.h"
+#include "sensor_manager.h"
 #include <string.h>
 #include <stdatomic.h>
 #include "esp_log.h"
@@ -29,6 +31,7 @@ static i2c_master_bus_handle_t audio_bus;
 static i2c_master_dev_handle_t expander;
 static QueueHandle_t states;
 static atomic_bool enabled,trigger,abort_chat,registered;
+static atomic_bool local_active,local_cancel,chat_trigger;
 static VoiceUI current;
 static const char *field(cJSON *o,const char *key){
     cJSON *v=cJSON_GetObjectItemCaseSensitive(o,key);
@@ -48,8 +51,11 @@ void voice_enable(bool ok){
     enabled=ok;
     if(!ok) abort_chat=true;
 }
+bool voice_local_active(void){return local_active && !local_cancel;}
+bool voice_session_active(void){return local_active? !local_cancel : (enabled && registered && !abort_chat);}
+void voice_chat_click(void){chat_trigger=true;}
 void voice_click(void){trigger=true;}
-void voice_cancel(void){abort_chat=true;trigger=false;}
+void voice_cancel(void){local_cancel=true;abort_chat=true;trigger=false;chat_trigger=false;}
 
 static char id[37],mac[18];
 static bool identity(void){
@@ -112,33 +118,36 @@ static int request(bool activate,cJSON **result){
     return status;
 }
 static cJSON *broker;
-static void cloud(void *arg){
-    while(!enabled) DELAY(500);
-    if(!identity()){ESP_LOGE(TAGV,"identity unavailable");vTaskDelete(NULL);return;}
-    while(1){
-        if(!enabled || registered){DELAY(500);continue;}
+// No OTA/activation request at boot. Resolve a fresh endpoint only after
+// an explicit chat request, before capturing any cloud dialogue audio.
+static bool prepare_cloud(void){
+    if(!enabled || abort_chat || !identity())return false;
+    for(int attempt=0;attempt<2 && enabled && !abort_chat;attempt++){
         cJSON *root=NULL;
         request(false,&root);
         cJSON *a=cJSON_GetObjectItem(root,"activation");
         cJSON *m=cJSON_GetObjectItem(root,"websocket");
-        ESP_LOGI(TAGV,"activation=%d mqtt=%d websocket=%d",!!a,!!cJSON_GetObjectItem(root,"mqtt"),!!m);
         if(*field(a,"code")){
             display(V_BIND,field(a,"code"));
             bool challenge=*field(a,"challenge")!=0;
             cJSON_Delete(root);
-            for(int i=0;i<(challenge?30:1) && enabled;i++){
-                DELAY(challenge?4500:14000);
-                if(!challenge || request(true,NULL)!=202) break;
+            for(int i=0;i<(challenge?30:1) && enabled && !abort_chat;i++){
+                for(int j=0;j<(challenge?45:140) && enabled && !abort_chat;j++)DELAY(100);
+                if(!challenge || abort_chat || !enabled || request(true,NULL)!=202)break;
             }
-        }else if(!strncmp(field(m,"url"),"wss://",6)){
+            // Binding never starts a delayed recording. Require a new request.
+            local_cancel=true;display(V_IDLE,NULL);
+            return false;
+        }
+        if(!strncmp(field(m,"url"),"wss://",6)){
             broker=cJSON_DetachItemViaPointer(root,m);
             cJSON_Delete(root);
-            display(V_IDLE,NULL);
-            registered=true;
-        }else{
-            cJSON_Delete(root);DELAY(30000);
+            registered=broker!=NULL;
+            return registered && enabled && !abort_chat;
         }
+        cJSON_Delete(root);
     }
+    return false;
 }
 static i2s_chan_handle_t tx,rx;
 static esp_codec_dev_handle_t codec;
@@ -183,10 +192,17 @@ static int mic_side;
 static bool capture(int count){
     size_t n=0;
     if(i2s_channel_read(rx,stereo,count*4,&n,400)!=ESP_OK || n!=count*4) return false;
-    for(int i=0;i<count;i++) mono[i]=stereo[i*2+mic_side];
+    unsigned peak=0;
+    for(int i=0;i<count;i++){
+        mono[i]=stereo[i*2+mic_side];
+        unsigned v=abs((int)mono[i]);
+        if(v>peak)peak=v;
+    }
+    sensors_audio(peak);
     return true;
 }
 #include "dialogue.inc"
+#include "local_voice.inc"
 static void audio(void *arg){
     if(!audio_init()){ESP_LOGE(TAGV,"codec init failed");goto end;}
     ESP_LOGI(TAGV,"codec ready");
@@ -201,6 +217,8 @@ static void audio(void *arg){
     mono=heap_caps_malloc(4096,MALLOC_CAP_SPIRAM);
     stereo=heap_caps_malloc(8192,MALLOC_CAP_SPIRAM);
     if(!mono||!stereo) goto end;
+    mn_ready=init_local(models);
+    if(!mn_ready)ESP_LOGE(TAGV,"local unavailable; no automatic cloud fallback");
     int frames=0;unsigned peak[2]={0};
     while(1){
         if(!capture(count)){DELAY(50);continue;}
@@ -217,16 +235,24 @@ static void audio(void *arg){
         }
         bool wake=wn->detect(model,mono)>0;
         bool button=atomic_exchange(&trigger,false);
-        if(wake || button){
-            ESP_LOGI(TAGV,"wake %s",wake?"local":"button");
-            if(enabled && registered){
-                abort_chat=false;
-                converse();
-                /* Note: esp-sr 2.2.0 wakenet9 model_clean has an off-by-one NULL deref bug.
-                 * detect() already resets trigger state; just flush stale I2S RX DMA samples. */
-                capture(count);
-                capture(count);
+        bool chat=atomic_exchange(&chat_trigger,false);
+        if(wake || button || chat){
+            ESP_LOGI(TAGV,"wake %s",chat?"explicit chat":wake?"local":"button");
+            if(chat || listen_local()){
+                local_cancel=false;
+                if(!enabled)voice_notice(V_NO_NET);
+                else{
+                    abort_chat=false;
+                    display(V_OPEN,NULL);
+                    if(prepare_cloud() && !abort_chat && enabled)converse();
+                    else if(!abort_chat && !local_cancel && !registered)voice_notice(V_ERROR);
+                    registered=false;
+                    cJSON_Delete(broker);broker=NULL;
+                    display(V_IDLE,NULL);
+                }
             }
+            // WakeNet detect resets trigger state. Discard stale DMA samples.
+            capture(count);capture(count);
         }
     }
 end:
@@ -241,5 +267,4 @@ void voice_start(i2c_master_bus_handle_t bus,i2c_master_dev_handle_t xl){
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
     if(xTaskCreatePinnedToCore(audio,"audio",65536,NULL,5,NULL,1)!=pdPASS) ESP_LOGE(TAGV,"no audio task");
-    if(xTaskCreate(cloud,"xz-cloud",9216,NULL,2,NULL)!=pdPASS) ESP_LOGE(TAGV,"no cloud task");
 }

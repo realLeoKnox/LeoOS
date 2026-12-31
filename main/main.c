@@ -5,7 +5,7 @@
  * Data: HTTPS GET (CONFIG_TIMETABLE_URL). NTP sync, Asia/Shanghai (CST-8).
  *
  * Pin map (see README for sources):
- *   LCD MOSI=IO11  SCK=IO12  MISO=IO13(unused)  CS=IO21
+ *   LCD MOSI=IO11  SCK=IO12  MISO=IO13(SD), SD CS=IO2  CS=IO21
  *   LCD DC=IO40 (P5 jumper cap IO_SET <-> LCD_DC must be fitted)
  *   LCD RST = XL9555 P1_2, LCD PWR(backlight) = XL9555 P1_3
  *   XL9555 I2C: SDA=IO41 SCL=IO42 addr=0x20
@@ -37,7 +37,11 @@
 #include "voice.h"
 #include "sense.h"
 #include "esp_timer.h"
-#include "remote.h"
+#include "control.h"
+#include "weather.h"
+#include "desktop.h"
+#include "motion.h"
+#include "storage.h"
 #include "freertos/semphr.h"
 
 static const char *TAG = "timetable";
@@ -67,19 +71,33 @@ static const char *TAG = "timetable";
 #define LCD_H 240
 
 /* ---------------- framebuffer ---------------- */
+static int screen_angle;
+
+#define PORTRAIT (screen_angle&1)
+#define WIDTH (PORTRAIT?240:320)
+#define HEIGHT (PORTRAIT?320:240)
 static uint16_t *fb; /* RGB565, in PSRAM */
 #define RGB565(r,g,b) ((uint16_t)(((r)&0xF8)<<8 | ((g)&0xFC)<<3 | ((b)>>3)))
-#define C_BG    RGB565(10,14,24)
-#define C_CARD  RGB565(24,32,52)
-#define C_TEXT  RGB565(235,240,248)
-#define C_DIM   RGB565(150,165,190)
-#define C_ACC   RGB565(64,200,160)
-#define C_WARN  RGB565(255,180,80)
+#define COLOR(c) RGB565((c)>>16,((c)>>8)&255,(c)&255)
+#define C_BG COLOR(UI_BG)
+#define C_CARD COLOR(UI_TILE)
+#define C_TEXT COLOR(UI_TEXT)
+#define C_DIM COLOR(UI_MUTED)
+#define C_ACC COLOR(UI_ACCENT)
+#define C_WARN COLOR(UI_ALERT)
+#define C_INK COLOR(UI_INK)
+static uint16_t blend565(uint16_t b,uint16_t f,unsigned a){
+    if(a==15)return f;
+    unsigned k=15-a;
+    return ((((f>>11)*a+(b>>11)*k+7)/15)<<11) |
+           (((((f>>5)&63)*a+((b>>5)&63)*k+7)/15)<<5) |
+           (((f&31)*a+(b&31)*k+7)/15);
+}
 
 static void fb_fill(uint16_t c){ for(int i=0;i<LCD_W*LCD_H;i++) fb[i]=c; }
 static void fb_rect(int x,int y,int w,int h,uint16_t c){
-    for(int j=y;j<y+h;j++){ if(j<0||j>=LCD_H) continue;
-        for(int i=x;i<x+w;i++){ if(i<0||i>=LCD_W) continue; fb[j*LCD_W+i]=c; } }
+    for(int j=y;j<y+h;j++){ if(j<0||j>=HEIGHT) continue;
+        for(int i=x;i<x+w;i++){ if(i<0||i>=WIDTH) continue; fb[j*WIDTH+i]=c; } }
 }
 static const font16_glyph_t *glyph(uint32_t cp){
     int lo=0, hi=FONT16_COUNT-1;
@@ -108,16 +126,23 @@ static int draw_text(int x,int y,const char *s,uint16_t color,int scale){
         const font16_glyph_t *g=glyph(cp);
         int adv=(g?g->adv:16)*scale;
         if(g){
-            for(int row=0;row<16;row++) for(int col=0;col<16;col++){
-                if(g->bits[row*2+col/8] & (0x80>>(col%8)))
-                    fb_rect(x+col*scale,y+row*scale,scale,scale,color);
+            for(int row=0;row<16;row++)for(int col=0;col<g->adv;col++){
+                int idx=row*g->adv+col;
+                unsigned a=(g->bits[idx/2]>>((idx&1)?0:4))&15;
+                if(!a)continue;
+                for(int dy=0;dy<scale;dy++)for(int dx=0;dx<scale;dx++){
+                    int px=x+col*scale+dx,py=y+row*scale+dy;
+                    if((unsigned)px>=WIDTH || (unsigned)py>=HEIGHT)continue;
+                    uint16_t *v=fb+py*WIDTH+px;
+                    *v=blend565(*v,color,a);
+                }
             }
         } else { /* unknown char box */
             fb_rect(x,y,adv,scale,color); fb_rect(x,y+15*scale,adv,scale,color);
             fb_rect(x,y,scale,16*scale,color); fb_rect(x+adv-scale,y,scale,16*scale,color);
         }
         x+=adv;
-        if(x>=LCD_W) break;
+        if(x>=WIDTH) break;
     }
     return x;
 }
@@ -178,6 +203,9 @@ static void lcd_init(void){
     spi_bus_config_t bus={ .mosi_io_num=LCD_MOSI,.miso_io_num=LCD_MISO,.sclk_io_num=LCD_SCLK,
         .quadwp_io_num=-1,.quadhd_io_num=-1,.max_transfer_sz=LCD_W*STRIPE_ROWS*2 };
     ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST,&bus,SPI_DMA_CH_AUTO));
+    ESP_ERROR_CHECK(gpio_set_level(LCD_CS,1));
+    ESP_ERROR_CHECK(gpio_set_direction(LCD_CS,GPIO_MODE_OUTPUT));
+    storage_mount();
     esp_lcd_panel_io_handle_t io=NULL;
     esp_lcd_panel_io_spi_config_t io_cfg={ .dc_gpio_num=LCD_DC,.cs_gpio_num=LCD_CS,
         .pclk_hz=40*1000*1000,.lcd_cmd_bits=8,.lcd_param_bits=8,.spi_mode=0,.trans_queue_depth=7,.on_color_trans_done=done_cb };
@@ -197,14 +225,8 @@ static void lcd_init(void){
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel,true));
     xl_lcd_pin(XL_LCD_PWR_BIT,1);
 }
-static void lcd_flush(void){
-    for(int y=0;y<LCD_H;y+=STRIPE_ROWS){
-        int rows=(LCD_H-y<STRIPE_ROWS)?LCD_H-y:STRIPE_ROWS;
-        memcpy(stripe,fb+y*LCD_W,rows*LCD_W*sizeof(uint16_t));
-        ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,0,y,LCD_W,y+rows,stripe));
-        xSemaphoreTake(drawn,portMAX_DELAY);
-    }
-}
+#include "sensor_manager.h"
+#include "presenter.inc"
 
 /* ---------------- timetable data ---------------- */
 #define MAX_COURSES 64
@@ -412,42 +434,28 @@ int timetable_mcp_query(int day_offset,bool full_week,char *out,int cap){
     if(data_lock) xSemaphoreGive(data_lock);
     return pos;
 }
+enum { FETCH_TABLE=1,FETCH_WEATHER=2 };
 static TaskHandle_t worker;
 static QueueHandle_t results;
 static void download(void *ctx){
     for(;;){
-        ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
-        bool ok=fetch_timetable();
-        xQueueSend(results,&ok,portMAX_DELAY);
+        uint32_t jobs=0;
+        xTaskNotifyWait(0,UINT32_MAX,&jobs,portMAX_DELAY);
+        if(jobs&FETCH_TABLE){
+            bool ok=fetch_timetable();
+            xQueueSend(results,&ok,portMAX_DELAY);
+        }
+        if(jobs&FETCH_WEATHER)weather_fetch();
     }
 }
 static uint32_t millis_now(void);
 static VoiceUI voice;
 static int64_t hide_until;
 static bool speaking(void){return voice.mode>=V_OPEN;}
-static void draw_voice(void){
-    fb_fill(C_BG);
-    label(15,12,"课序   /   小智",C_ACC);
-    right(304,12,"VOICE",C_DIM);
-    if(voice.mode==V_BIND){
-        label(16,56,"在 xiaozhi.me 控制台添加设备",C_TEXT);
-        label(16,86,"输入下方验证码",C_DIM);
-        draw_text(16,118,voice.code,C_ACC,2);
-        label(16,202,"按返回键暂时隐藏",C_DIM);
-        return;
-    }
-    const char *message=voice.mode==V_OPEN?"正在连接":voice.mode==V_LISTEN?"请说话":
-        voice.mode==V_THINK?"思考中":voice.mode==V_SPEAK?"正在回答":voice.mode==V_ERROR?"连接失败":"已唤醒";
-    for(int i=0;i<15;i++){
-        int h=6+((i*7+millis_now()/100)%11)*4;
-        fb_rect(72+i*12,86-h/2,6,h,voice.mode==V_LISTEN?AMBER:C_ACC);
-    }
-    draw_text((320-text_width(message,2))/2,134,message,C_TEXT,2);
-    label(16,205,"按返回键结束对话",C_DIM);
-}
-static int pending=-1;
-static bool long_sent;
-static TickType_t began,latest,step_at,interacted,notice_at;
+#include "voice_command.h"
+#include "voice_layer.inc"
+static TickType_t interacted,notice_at;
+static int64_t control_until;
 static bool dirty=true,ambient_sleep,peek;
 static uint32_t last_input,manual_off;
 static uint32_t millis_now(void){return (uint32_t)(esp_timer_get_time()/1000);}
@@ -457,13 +465,15 @@ static void set_awake(bool awake,const char *reason){
     dirty=true;
     ESP_LOGI("sense","screen %s %s",awake?"on":"off",reason);
 }
+#include "leo.inc"
+#include "companion.inc"
+#include "voice_actions.inc"
 static void execute(int key,bool held,struct tm t){
-    if(speaking()){
-        if(key==POWER || key==BACK || key==KEY_OK || key==ZERO || key==MENU) voice_cancel();
-        return;
+    if(speaking() && (key==POWER || key==BACK || key==KEY_OK || key==ZERO || key==MENU)){
+        voice_cancel();return;
     }
     if(voice.mode==V_BIND && esp_timer_get_time()>hide_until && net_phase()==NET_NORMAL){
-        hide_until=esp_timer_get_time()+60000000;dirty=true;
+        voice_cancel();hide_until=esp_timer_get_time()+60000000;dirty=true;
         if(key==BACK) return;
     }
     if(!asleep && net_phase()!=NET_NORMAL){
@@ -472,15 +482,23 @@ static void execute(int key,bool held,struct tm t){
         }
         return;
     }
-    if(!asleep && ((held && key==ZERO) || (!data_ready && key==MENU && !held) ||
-       (page==SETTINGS && option==5 && key==KEY_OK && !held))){
-        fb_fill(C_BG);
-        label(18,100,"正在扫描附近网络...",C_ACC);
-        lcd_flush();
-        net_open();go(HOME,0);dirty=true;
-        return;
+    if(asleep && key!=POWER){
+        set_awake(true,"input");
+        if(key<K_DESK){last_input=millis_now();peek=ambient_sleep=false;return;}
     }
-    if(!data_ready && key!=POWER && key!=MENU && key!=PLUS && key!=MINUS) return;
+    peek=ambient_sleep=false;last_input=millis_now();
+    interacted=xTaskGetTickCount();dirty=true;
+    if(held && key==KEY_OK && active==APP_WEATHER && wifi_row<0){
+        weather_overview=!weather_overview;weather_slot=0;return;
+    }
+    if(held && key==MENU){if(data_ready)refresh=true;return;}
+    if(key==K_AUTO){auto_light=true;return;}
+    if(shell_input(key))return;
+    if((held && key==ZERO) || (!data_ready && key==MENU) ||
+       (active==APP_TABLE && page==SETTINGS && option==5 && key==KEY_OK)){
+        setup_start();return;
+    }
+    if(!data_ready && key!=POWER && key!=PLUS && key!=MINUS)return;
     bool dark=asleep;
     peek=false;ambient_sleep=false;
     last_input=millis_now();
@@ -506,33 +524,49 @@ static void local_controls(struct tm t){
         if(speaking()) voice_cancel();
         else if(net_phase()==NET_NORMAL){
             if(asleep) set_awake(true,"boot");
-            voice_click();
+            if(bk>4){
+                show_pin=!(control_until && show_pin);
+                control_until=show_pin?esp_timer_get_time()+20000000:0;
+                dirty=true;
+            }else voice_click();
         }
     }
     int k=board_button(now);
     if(k){
         bool held=k>4;
+        if(control_until){control_until=0;dirty=true;return;}
         int id=(k-1)%4;
         int code=id==0?PREV:id==1?NEXT:id==2?KEY_OK:BACK;
         if(asleep){code=POWER;held=false;}
-        else if(id>=2 && held){code=id==2?MENU:POWER;held=false;}
-        else if(id<2 && !held && (page==SETTINGS || page==DETAIL || page==WEEK))
+        else if(id>=2 && held && !(id==2 && active==APP_WEATHER && wifi_row<0)){
+            code=id==2?MENU:POWER;held=false;
+        }
+        else if(id<2 && !held && active==APP_TABLE && (page==SETTINGS || page==DETAIL || page==WEEK))
             code=id==0?UP:DOWN;
         execute(code,held,t);
     }
-    LightSample v;
-    if(!board_light(now,&v)) return;
-    sensor_ok=v.available;
+    int angle=sensors()->angle;
+    bool sample=sensors_poll(now);
+    if(angle!=sensors()->angle)dirty=true;
+    if(sensors_take_lift() && asleep && now-manual_off>=1200 && net_phase()==NET_NORMAL && !speaking()){
+        peek=true;last_input=now;ambient_sleep=false;set_awake(true,"lift");
+    }
+    if(!sample && sensor_ok==sensors()->light_ok){
+        if(!sensor_ok && peek && now-last_input>=30000){peek=false;set_awake(false,"peek timeout");}
+        return;
+    }
+    sensor_ok=sensors()->light_ok;
+    const SensorState *v=sensors();
     if(!sensor_ok){
         sense=(Sense){0};
         if(auto_light) level=5;
         if(ambient_sleep) set_awake(true,"sensor offline");
         ambient_sleep=false;dirty=true;return;
     }
-    bool wave=sense_update(&sense,v.als,v.ps,now);
-    if(now-logged>=10000 || abs(last_ps-v.ps)>30 || abs(last_als-v.als)>50 || wave){
-        ESP_LOGI("sense","ALS=%d PS=%d base=%d level=%d wave=%d",v.als,v.ps,sense.baseline,sense.target,wave);
-        logged=now;last_ps=v.ps;last_als=v.als;
+    bool wave=sense_update(&sense,v->als,v->ps,now);
+    if(now-logged>=10000 || abs(last_ps-v->ps)>30 || abs(last_als-v->als)>50 || wave){
+        ESP_LOGI("sense","ALS=%d PS=%d base=%d level=%d wave=%d",v->als,v->ps,sense.baseline,sense.target,wave);
+        logged=now;last_ps=v->ps;last_als=v->als;
     }
     if(auto_light && level!=sense.target){
         level=sense.target;dirty=true;
@@ -555,29 +589,6 @@ static void local_controls(struct tm t){
         set_awake(false,"peek timeout");
     }
 }
-static void release(struct tm t){
-    if(pending>=0 && !long_sent) execute(pending,false,t);
-    pending=-1;
-}
-static void receive_key(KeyEvent e,struct tm t){
-    if(e.key!=REPEAT){
-        if(e.key==pending && e.tick-latest<pdMS_TO_TICKS(90)) return;
-        release(t);
-        pending=e.key;
-        began=latest=step_at=e.tick;
-        long_sent=!(pending==ZERO || pending==PREV || pending==NEXT || pending==MENU || pending==KEY_OK || pending==BACK);
-        if(long_sent) execute(pending,false,t);
-        return;
-    }
-    if(pending<0 || e.tick-latest>pdMS_TO_TICKS(190)) return;
-    latest=e.tick;
-    if(!long_sent && latest-began>=pdMS_TO_TICKS(680)){
-        execute(pending,true,t);long_sent=true;
-    }else if((pending==UP || pending==DOWN || pending==PLUS || pending==MINUS)
-             && latest-began>=pdMS_TO_TICKS(470) && latest-step_at>=pdMS_TO_TICKS(185)){
-        execute(pending,false,t);step_at=latest;
-    }
-}
 static void setup_screen(void){
     char b[48];
     fb_fill(C_BG);
@@ -585,29 +596,36 @@ static void setup_screen(void){
     if(net_phase()==NET_PORTAL){
         int sec=net_remaining();
         snprintf(b,sizeof b,"%d:%02d",sec/60,sec%60);
-        right(306,12,b,AMBER);
+        right(WIDTH-14,12,b,AMBER);
         label(14,44,"1  手机连接热点",C_DIM);
         label(22,69,net_name(),C_TEXT);
-        block(12,93,296,43,C_CARD);
+        block(12,93,WIDTH-24,43,C_CARD);
         draw_text(22,100,net_pin(),C_TEXT,2);
-        right(300,107,"密码",C_ACC);
+        right(WIDTH-20,107,"密码",C_ACC);
         label(14,150,"2  浏览器打开",C_DIM);
         label(22,175,"http://192.168.4.1",C_TEXT);
-        label(14,212,"无互联网时保持连接   返回取消",C_DIM);
+        if(net_ble()) snprintf(b,sizeof b,"BLE  PROV_%s   PoP = WiFi PIN",net_name()+10);
+        else snprintf(b,sizeof b,"KEY3  /  BACK");
+        if(PORTRAIT && net_ble()){
+            snprintf(b,sizeof b,"BLE  PROV_%s",net_name()+10);
+            label(14,246,"PoP = WiFi PIN",C_DIM);
+        }
+        label(14,212,b,C_DIM);
     }else if(net_phase()==NET_SAVED){
         label(18,98,"连接成功   WiFi 已保存",C_ACC);
-        label(18,135,"正在返回课表",C_TEXT);
+        label(18,135,"正在返回",C_TEXT);
     }else if(net_phase()==NET_ERROR){
-        label(18,98,"配网失败   未更改配置",AMBER);
-        label(18,135,"检查网络和密码后长按 0 重试",C_TEXT);
+        label(18,98,"配网失败  未更改配置",AMBER);
+        label(18,135,"检查网络和密码后重试",C_TEXT);
     }else{
-        label(18,98,"正在连接新网络...",C_TEXT);
-        label(18,135,"请稍候   返回键取消",C_DIM);
+        label(18,98,"正在连接网络...",C_TEXT);
+        label(18,135,"请稍候  返回键取消",C_DIM);
     }
 }
 void app_main(void){
     esp_err_t err=nvs_flash_init();
     ESP_ERROR_CHECK(err);
+    weather_init();
     QueueHandle_t keys=xQueueCreate(16,sizeof(KeyEvent));
     results=xQueueCreate(1,sizeof(bool));
     data_lock=xSemaphoreCreateMutex();
@@ -617,19 +635,30 @@ void app_main(void){
     ESP_ERROR_CHECK(gpio_config(&boot_cfg));
     ESP_ERROR_CHECK(xl9555_init());
     lcd_init();
-    start_remote(keys);
+    ESP_ERROR_CHECK(xTaskCreate(present_task,"lcd_tx",3584,NULL,3,&presenter)==pdPASS?ESP_OK:ESP_ERR_NO_MEM);
+    ESP_LOGI("LeoOS","desktop 0.3 LVGL 8.3.10");
+    voice_requests=xQueueCreate(1,sizeof(VoiceRequest));
+    voice_replies=xQueueCreate(1,sizeof(VoiceReply));
+    if(!voice_requests || !voice_replies)ESP_LOGW("voice","control unavailable");
     voice_start(bus,xl_dev);
     net_init();
+    boot_portal=net_phase()==NET_PORTAL;
     ESP_ERROR_CHECK(xTaskCreate(download,"fetch",10240,NULL,3,&worker)==pdPASS?ESP_OK:ESP_ERR_NO_MEM);
     TickType_t last=0;
-    bool started=false,attempted=false;
+    bool started=false,attempted=false,first_fetch_done=false;
     time_t prior=0;
+    bool was_connected=false;
+    LinkState link=NET_WAIT;
+    Motion motion={0};
+    int verified=-1;
     for(;;){
         KeyEvent e;
         bool got=xQueueReceive(keys,&e,pdMS_TO_TICKS(20));
         TickType_t tick=xTaskGetTickCount();
         time_t now=time(NULL);
         if(net_poll()){
+            boot_portal=net_phase()==NET_PORTAL;
+            if(boot_portal)wifi_row=-1;
             if(net_phase()==NET_PORTAL && asleep){
                 ambient_sleep=false;peek=false;set_awake(true,"setup");
             }
@@ -637,24 +666,49 @@ void app_main(void){
             if(net_phase()==NET_SAVED) refresh=true;
         }
         online=net_online();
-        voice_enable(online && time_synced() && net_phase()==NET_NORMAL);
+        // Gate only cloud dialogue on the first fetch. Local commands always run.
+        voice_enable(first_fetch_done && online && time_synced() && net_phase()==NET_NORMAL);
         VoiceUI next_voice=voice_status();
         if(next_voice.mode!=voice.mode || strcmp(voice.code,next_voice.code)){
-            voice=next_voice;dirty=true;peek=false;
-            if(voice.mode!=V_IDLE && asleep) set_awake(true,"voice");
+            bool starting=!speaking() && next_voice.mode>=V_OPEN;
+            voice=next_voice;dirty=true;
+            if(starting || voice.mode==V_BIND){
+                if(!voice_background || voice.mode==V_BIND){
+                    peek=false;ambient_sleep=false;
+                    if(asleep)set_awake(true,"voice");
+                }
+            }
+            if(voice.mode==V_IDLE)interacted=tick;
         }
         if(online && !started){ntp_sync();started=true;dirty=true;}
         struct tm t;localtime_r(&now,&t);
-        if(got) receive_key(e,t);
+        bool enabled=online && net_phase()==NET_NORMAL;
+        control_poll(keys,enabled,page,level,asleep,auto_light,data_ready,syncing,app_name(),focus,net_saved_count(),wifi_row,wifi_confirm && wifi_row>=0);
+        if(companion_boot && control_online()){
+            companion_boot=false;
+            if(!got && !asleep && !speaking() && active==DESKTOP && wifi_row<0 && !control_until){
+                show_pin=false;
+                control_until=esp_timer_get_time()+30000000;
+                dirty=true;
+            }
+        }
+        if(got && enabled) execute(e.key,e.held,t);
         local_controls(t);
-        if(pending>=0 && tick-latest>pdMS_TO_TICKS(190)) release(t);
+        // A valid offline operation may dismiss the automatic boot fallback.
+        // Explicit pairing, submitted credentials and PIN screens stay protected.
+        if(boot_portal && net_phase()!=NET_PORTAL)boot_portal=false;
+        poll_voice_commands(t);
+        if(control_until && (esp_timer_get_time()>=control_until || !control_online() || got || speaking() || asleep || net_phase()!=NET_NORMAL)){
+            control_until=0;dirty=true;
+        }
         tick=xTaskGetTickCount();
-        if(page!=HOME && tick-interacted>pdMS_TO_TICKS(60000)){
+        if(!speaking() && active==APP_TABLE && page!=HOME && tick-interacted>pdMS_TO_TICKS(60000)){
             go(HOME,0);dirty=true;ESP_LOGI(TAG,"idle home");
         }
         if(notice[0] && tick-notice_at>pdMS_TO_TICKS(1800)){notice[0]=0;dirty=true;}
         bool ok;
         if(xQueueReceive(results,&ok,0)){
+            first_fetch_done=true;
             failed=!ok || !parse_timetable(http_buf);
             if(!failed) strftime(last_fetch_str,sizeof last_fetch_str,"%H:%M",&t);
             syncing=false;last=tick;dirty=true;
@@ -666,21 +720,47 @@ void app_main(void){
         if(online && time_synced() && !syncing &&
             (!attempted || refresh || tick-last>=pdMS_TO_TICKS((failed?2:CONFIG_FETCH_INTERVAL_MIN)*60000))){
             syncing=true;attempted=true;refresh=false;dirty=true;
-            xTaskNotifyGive(worker);
+            xTaskNotify(worker,FETCH_TABLE,eSetBits);
+        }else if(enabled && first_fetch_done && time_synced() && !syncing && !speaking() && weather_schedule()){
+            xTaskNotify(worker,FETCH_WEATHER,eSetBits);
         }
         static uint32_t redraw;
-        if(speaking() && millis_now()-redraw>=160){dirty=true;redraw=millis_now();}
-        if(!asleep && (dirty || now!=prior)){
+        if((((voice.mode==V_LISTEN || voice.mode==V_LOCAL) && !voice_background) || active==APP_ENV || active==APP_MOTION || active==APP_AI) && millis_now()-redraw>=180){dirty=true;redraw=millis_now();}
+        uint32_t stamp=millis_now();
+        if(online)was_connected=true;
+        LinkState next_link=online?NET_UP:(was_connected || stamp>=30000)?NET_LOST:NET_WAIT;
+        if(next_link!=link){link=next_link;dirty=true;verified=-1;}
+        bool normal=!asleep && net_phase()==NET_NORMAL && !control_until && !speaking() &&
+                    !(voice.mode==V_BIND && esp_timer_get_time()>hide_until);
+        if(!normal){motion.valid=false;verified=-1;}
+        else if(motion_tick(&motion,active,focus,stamp))dirty=true;
+        if(!asleep && can_draw() && (dirty || now!=prior)){
+            if(screen_angle!=sensors()->angle)verified=-1;
+            screen_angle=sensors()->angle;
+            int progress=normal?motion_sample(&motion,stamp):255;
+            int slide=normal && motion.entering?(255-progress)*10/255:0;
+            bool desk=normal && active==DESKTOP;
             if(net_phase()!=NET_NORMAL) setup_screen();
-            else if(speaking() || (voice.mode==V_BIND && esp_timer_get_time()>hide_until)) draw_voice();
+            else if(control_until)companion_draw();
+            else if(voice.mode==V_BIND && esp_timer_get_time()>hide_until)draw_voice_binding();
+            else if(wifi_row>=0){wifi_draw();screen_dim();}
+            else if(active!=APP_TABLE){
+                shell_draw(t,link,motion.previous,progress);
+                screen_dim();
+            }
             else if(data_ready) render(t);
             else{
                 fb_fill(C_BG); label(18,70,"课序   /   TIMETABLE",C_ACC);
-                label(18,111,!online?"正在连接 WiFi":!time_synced()?"正在同步时间":syncing?"正在获取课程表":"获取失败  长按标志键重试",C_TEXT);
-                fb_rect(18,150,284,3,RULE);fb_rect(18,150,online?(time_synced()?240:154):60,3,C_ACC);
-                label(18,186,"长按 0 或按标志键配网",C_DIM);
+                label(18,111,!online?"正在连接 WiFi":!time_synced()?"正在同步时间":syncing?"正在获取课程表":"获取失败  请稍候",C_TEXT);
+                bar(18,150,WIDTH-36,online?(time_synced()?85:54):21,C_ACC);
+                label(18,186,"长按 KEY2 配网",C_DIM);
             }
-            lcd_flush();dirty=false;prior=now;
+            if(speaking() && net_phase()==NET_NORMAL && !control_until)draw_voice_layer();
+            if(!desk || progress!=255)verified=-1;
+            bool verify=desk && progress==255 && verified!=focus;
+            if(verify)verified=focus;
+            present(slide,verify?&desktop_state:NULL,level);
+            dirty=false;prior=now;
         }
     }
 }

@@ -1,14 +1,15 @@
+static void screen_dim(void);
 /* Included by main.c and the host-side rendering tests. */
 enum { HOME, DAY, WEEK, DETAIL, SETTINGS };
 static bool from_week, auto_light=true, sensor_ok;
 static int page, off, row, parent, option, level=5;
 static bool asleep, online, syncing, failed, refresh;
 static const char *wd[]={"日","一","二","三","四","五","六"};
-static const char *items[]={"今日课表","单日课表","周课表","画面亮度","同步课表","WiFi 配网"};
+static const char *items[]={"今日课表","单日课表","周课表","画面亮度","同步课表","WiFi 网络"};
 static char notice[64];
-#define AMBER RGB565(255,191,105)
-#define SELECT RGB565(19,65,73)
-#define RULE RGB565(45,59,79)
+#define AMBER C_WARN
+#define SELECT COLOR(UI_FOCUS)
+#define RULE COLOR(UI_EDGE)
 static int bound(int x,int limit){return x<0?0:x>limit?limit:x;}
 static struct tm at(struct tm t,int delta){
     t.tm_mday+=delta;
@@ -116,9 +117,37 @@ static void action(int k,bool held,struct tm t){
 }
 static void label(int x,int y,const char *s,uint16_t color){draw_text(x,y,s,color,1);}
 static void right(int x,int y,const char *s,uint16_t c){label(x-text_width(s,1),y,s,c);}
-static void block(int x,int y,int width,int h,uint16_t c){
-    fb_rect(x+3,y,width-6,h,c);fb_rect(x,y+3,width,h-6,c);
-    fb_rect(x+1,y+1,width-2,h-2,c);
+static void block(int x,int y,int w,int h,uint16_t color){
+    // Rounded, antialiased corners; flat interior uses the existing RGB565 fill.
+    const int radius=h>=32 && w>=48?10:h>=20 && w>=22?7:3;
+    static const uint8_t offsets[][10]={{2,1,0},{5,3,2,1,1,0,0},{7,5,4,3,2,1,1,0,0,0}};
+    const uint8_t *o=offsets[radius==3?0:radius==7?1:2];
+    if(w<2*radius || h<2*radius){fb_rect(x,y,w,h,color);return;}
+    fb_rect(x,y+radius,w,h-radius*2,color);
+    for(int i=0;i<radius;i++){
+        int dx=o[i];
+        fb_rect(x+dx,y+i,w-2*dx,1,color);
+        fb_rect(x+dx,y+h-1-i,w-2*dx,1,color);
+        if(dx && x>=0 && x+w<=320 && y>=0 && y+h<=240){
+            for(int r=0;r<2;r++){
+                uint16_t *edge=fb+(r?y+h-1-i:y+i)*WIDTH+x;
+                edge[dx-1]=blend565(edge[dx-1],color,5);
+                edge[w-dx]=blend565(edge[w-dx],color,5);
+            }
+        }
+    }
+}
+static void centered(int y,const char *s,uint16_t color){
+    label((WIDTH-text_width(s,1))/2,y,s,color);
+}
+static void bar(int x,int y,int w,int value,uint16_t ink){
+    block(x,y,w,6,RULE);
+    int width=w*bound(value,100)/100;
+    if(width)block(x,y,width,6,ink);
+}
+static void hint(const char *left,const char *right_text){
+    fb_rect(12,HEIGHT-31,WIDTH-24,1,RULE);
+    label(13,HEIGHT-23,left,C_DIM);right(WIDTH-13,HEIGHT-23,right_text,C_ACC);
 }
 static void footer(const char *s){
     fb_rect(0,214,320,26,C_BG);fb_rect(12,214,296,1,RULE);
@@ -134,7 +163,9 @@ static void heading(struct tm dt,const char *title){
     if(w>=1 && w<=total_weeks){snprintf(b,sizeof b,"第%d周",w);label(114,10,b,C_DIM);}
     fb_rect(12,34,296,1,RULE);
 }
+#include "portrait.inc"
 static void render(struct tm t){
+    if(PORTRAIT){if(page==HOME)off=0;portrait_table(t);screen_dim();return;}
     fb_fill(C_BG);
     if(page==HOME) off=0;
     struct tm dt=at(t,off);
@@ -185,8 +216,8 @@ static void render(struct tm t){
                 int count=courses_on(day,&t,a,MAX_COURSES);
                 int x=12+43*i;
                 block(x,177,37,28,day?C_CARD:SELECT);
-                label(x+3,183,wd[i==6?0:i+1],day?C_DIM:C_ACC);
-                snprintf(b,sizeof b,"%d",count);label(x+21,183,b,C_TEXT);
+                label(x+3,183,wd[i==6?0:i+1],day?C_DIM:C_INK);
+                snprintf(b,sizeof b,"%d",count);label(x+21,183,b,day?C_TEXT:C_INK);
             }
         }else for(int i=base;i<n && i<base+2;i++){
             int y=172+20*(i-base);
@@ -202,10 +233,10 @@ static void render(struct tm t){
         for(int i=base;i<n && i<base+4;i++){
             int y=40+(i-base)*43;
             course_t *c=a[i];
-            if(i==row){block(9,y,302,41,SELECT);fb_rect(10,y+6,3,29,C_ACC);}
-            label(20,y+3,c->start,C_ACC);label(20,y+21,c->end,C_DIM);
-            draw_text_clip(76,y+3,c->name,C_TEXT,305);
-            draw_text_clip(76,y+21,room(c,w),C_DIM,305);
+            if(i==row)block(9,y,302,41,SELECT);
+            label(20,y+3,c->start,i==row?C_INK:C_ACC);label(20,y+21,c->end,i==row?C_INK:C_DIM);
+            draw_text_clip(76,y+3,c->name,i==row?C_INK:C_TEXT,305);
+            draw_text_clip(76,y+21,room(c,w),i==row?C_INK:C_DIM,305);
         }
         snprintf(b,sizeof b,"%d/%d  上下选择  中键详情",n?row+1:0,n);footer(b);
     }else if(page==WEEK){
@@ -217,11 +248,11 @@ static void render(struct tm t){
             int count=courses_on(day,&t,a,MAX_COURSES);
             if(day==off) block(8,y,304,24,SELECT);
             snprintf(b,sizeof b,"周%s %02d/%02d",wd[date.tm_wday],date.tm_mon+1,date.tm_mday);
-            label(15,y+4,b,day==off?C_ACC:C_TEXT);
-            for(int j=0;j<count && j<7;j++) block(114+j*11,y+7,8,10,C_ACC);
+            label(15,y+4,b,day==off?C_INK:C_TEXT);
+            for(int j=0;j<count && j<7;j++) block(114+j*11,y+7,8,10,day==off?C_INK:C_ACC);
             if(count) snprintf(b,sizeof b,"%d节  %s",count,a[0]->start);
             else strcpy(b,"无课");
-            right(302,y+4,b,count?C_TEXT:C_DIM);
+            right(302,y+4,b,day==off?C_INK:count?C_TEXT:C_DIM);
         }
         footer("左右换周   中键查看");
     }else if(page==DETAIL){
@@ -252,16 +283,14 @@ static void render(struct tm t){
         for(int i=0;i<6;i++){
             int y=40+27*i;
             if(option==i) block(9,y,302,26,SELECT);
-            label(20,y+5,items[i],option==i?C_ACC:C_TEXT);
-            if(i==3){snprintf(b,sizeof b,"%s  %d%%",!sensor_ok?"手动":auto_light?"自动":"手动",level*20);right(299,y+5,b,C_DIM);}
-            else right(299,y+5,i==4?(syncing?"同步中":"立即更新"):">",C_DIM);
+            label(20,y+5,items[i],option==i?C_INK:C_TEXT);
+            if(i==3){snprintf(b,sizeof b,"%s  %d%%",!sensor_ok?"手动":auto_light?"自动":"手动",level*20);right(299,y+5,b,option==i?C_INK:C_DIM);}
+            else right(299,y+5,i==4?(syncing?"同步中":"立即更新"):">",option==i?C_INK:C_DIM);
         }
 
-        right(282,180,online?"已连接":"未连接",C_ACC);
+        right(282,180,online?"已连接":"未连接",option==5?C_INK:C_ACC);
         footer("上下选择   中键确认");
     }
-    if(level<5) for(int i=0;i<LCD_W*LCD_H;i++){
-        unsigned p=fb[i];
-        fb[i]=(((p>>11)*level/5)<<11)|((((p>>5)&63)*level/5)<<5)|((p&31)*level/5);
-    }
+    screen_dim();
 }
+static void screen_dim(void){panel_light(fb,level);}

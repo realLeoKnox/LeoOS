@@ -1,6 +1,7 @@
 build/
 voicebuild/
-components/
+components/*
+!components/lvgl/
 .cache/
 sdkconfig
 sdkconfig.old
@@ -20,3 +21,16 @@ build-*/
 __pycache__/
 timetable.json
 sample.json
+
+# ESP-IDF local artifacts, credentials and personal exports
+managed_components/
+dependencies.lock
+control_pin.h
+*.aiff
+*.wav
+*.pcap
+*.pcapng
+*.pyc
+.venv/
+node_modules/
+!examples/timetable.json

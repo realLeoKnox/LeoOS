@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#060c14">
+<title>LeoOS Companion</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#060c14;color:#f2f6f9;font:15px/1.5 system-ui,sans-serif}main{max-width:460px;margin:auto;padding:24px 18px calc(22px + env(safe-area-inset-bottom))}header,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}h1{font-size:23px;letter-spacing:2px;margin:0}small,p,footer{color:#a7bac7}small{font-size:12px;letter-spacing:1px}section,form{background:#17232f;border:1px solid #2a414f;border-radius:23px;padding:16px;margin:16px 0}button,input{font:inherit;color:inherit;border:0;border-radius:14px;min-width:0;min-height:48px;touch-action:manipulation}button{background:#294251;cursor:pointer;flex:1;font-weight:550}button:active{transform:scale(.96);background:#3e6073}button:focus-visible,input:focus{outline:2px solid #75f5c2}.primary{background:#75f5c2;color:#102a2c}input{background:#060c14;padding:12px;text-align:center;letter-spacing:5px;width:100%;margin:10px 0 14px;font-size:21px}form button{width:100%}.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin:14px 0}.pad button{height:58px;font-size:21px}.pad .sub{font-size:14px;background:#203744}.days{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin-top:10px}.days button{min-height:44px;border-radius:10px}.link{background:none;flex:none;font-size:13px;color:#a7bac7;padding:0 6px}#status{color:#75f5c2;font-size:13px}#msg{color:#ffd392;margin:6px 0;font-size:14px}#view{font-size:20px}footer{font-size:13px}h2{font-size:18px;margin:0}p{font-size:14px}#sd{margin-top:12px}#power{flex:none;padding:0 18px}#light{min-width:110px;text-align:center}button:disabled{opacity:.5}
+.apps{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:10px}.apps button{font-size:14px}.apps [aria-current=true]{color:#10232e;background:#75f5c2}#panel section{margin:12px 0}#desk{width:100%;background:#233847;color:#88decf}#desk[aria-current=true]{border:1px solid #75f5c2}.apps button,#desk{min-height:44px}
+#searchCity{display:flex;gap:8px;margin:12px 0;padding:0;border:0}#city{font-size:16px;letter-spacing:0;text-align:left;margin:0;flex:1}#searchCity button{width:68px;flex:none}#matches button{display:block;width:100%;margin:6px 0}#weatherNow{display:block;font-size:20px;color:#75f5c2;margin-top:8px}a,summary{color:#94ddce}details,.note{font-size:13px;color:#a7bac7;margin-top:10px}#sd{margin:0}#autoLight{font-size:14px;min-height:42px;width:100%;margin-top:10px}
+</style>
+<main>
+<header><div><small>COMPANION</small><h1>LeoOS</h1></div><span id="status">局域网控制</span></header>
+<div id="msg" role="status"></div>
+<form id="login">
+<h2>连接 LeoOS</h2>
+<p>长按 BOOT 键，输入屏幕上的 8 位控制码。仅在可信 Wi-Fi 下使用。</p>
+<label for="pin">控制码</label><input id="pin" type="password" inputmode="numeric" pattern="[0-9]{8}" required maxlength="8" autocomplete="off">
+<button class="primary">连接设备</button>
+</form>
+<div id="panel" hidden>
+<section><button id="desk" data-k="desktop">LeoOS 桌面</button>
+<div class="apps">
+<button data-k="timetable">课程表</button><button data-k="network">网络监控</button><button data-k="files">文件浏览</button>
+<button data-k="ai">语音助手</button><button data-k="system">系统信息</button><button data-k="preferences">系统设置</button>
+<button data-k="environment">环境监测</button><button data-k="motion">姿态监测</button><button data-k="weather">天气预报</button>
+</div></section>
+<section>
+<div class="row"><div><strong id="view"></strong><br><small id="info"></small></div><button id="power" data-k="power">熄屏</button></div>
+<button hidden id="wxMode" data-k="weather_view" style="width:100%;margin-top:10px">五日总览 / 单日详情</button>
+<div class="pad">
+<button class="sub" data-k="menu">菜单</button><button data-k="up" aria-label="向上">↑</button><button class="sub" data-k="back">返回</button>
+<button data-k="prev" aria-label="上一项">←</button><button class="primary" data-k="ok">确认</button><button data-k="next" aria-label="下一项">→</button>
+<button class="sub" data-k="home">今天</button><button data-k="down" aria-label="向下">↓</button><button class="sub" data-k="sync">同步</button>
+</div>
+<div class="row"><button data-k="dimmer" aria-label="调暗">−</button><span id="light"></span><button data-k="brighter" aria-label="调亮">＋</button></div>
+<button id="autoLight" data-k="auto">恢复自动调光</button>
+</section>
+<section>
+<div class="row"><button data-k="prev_week">前一周</button><button class="primary" data-k="week">本周课表</button><button data-k="next_week">后一周</button></div>
+<div class="days" id="days"></div>
+</section>
+<section><h2>天气</h2>
+<strong id="weatherNow"></strong><p id="wxMsg" role="status"></p>
+<div class="row"><button id="gps" class="primary">手机定位</button><button id="ipLocate">IP 估算</button></div>
+<form id="searchCity"><input id="city" maxlength="70" aria-label="城市或坐标" placeholder="输入市县名或纬度,经度" autocomplete="off"><button>查询</button></form>
+<div id="matches"></div>
+<div class="row"><button class="primary" id="wxSave" disabled>保存到设备</button><button id="wxClear" hidden>清除位置</button></div>
+<p id="boardWeather" role="status"></p><div class="note">先定位或选择城市，再保存。设备会记住两位小数的坐标，每 30 分钟独立联网更新桌面天气。</div>
+<details id="gpsHelp"><summary>浏览器限制定位时怎么办？</summary>
+<p>可从地图复制纬度、经度，或<a href="/location.html" download>下载定位页</a>，保存后用允许本地定位的浏览器打开。也可在 HTTPS 站点部署该页。复制坐标后回此处查询。</p></details>
+<div class="note">地名优先查设备内置表（和风天气、行政区划数据）。未匹配或选择联网搜索时发送地名，查询天气时发送两位小数的坐标至 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>，仅点 IP 估算时访问 ipapi.co。保存后设备会定时向天气服务发送坐标。</div></section>
+<section><h2>设备存储</h2><p id="sd"></p></section>
+<footer class="row"><span>LeoOS Companion</span><button class="link" id="logout">断开连接</button></footer>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let pin='',busy=false,timer;
+const apps={desktop:'桌面',timetable:'课程表',network:'网络监控',files:'文件浏览',ai:'语音助手',system:'系统信息',preferences:'系统设置',environment:'环境监测',motion:'姿态监测',weather:'天气预报'};
+const pages={home:'今日课表',day:'单日课表',week:'周课表',detail:'课程详情',settings:'设置'};
+'一二三四五六日'.split('').forEach((v,i)=>{
+ const b=document.createElement('button');b.textContent=v;b.dataset.k='mon tue wed thu fri sat sun'.split(' ')[i];$('days').append(b)
+});
+function logout(){
+ clearWeather();
+ clearTimeout(timer);pin='';$('pin').value='';$('panel').hidden=true;$('login').hidden=false;$('status').textContent='局域网控制';$('msg').textContent=''
+}
+async function api(key,path){
+ const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),4500);
+ try{
+ const res=await fetch(path||(key?'/api/key':'/api/status'),{method:key?'POST':'GET',headers:{'X-Control-Pin':pin},body:key||undefined,signal:ctl.signal,cache:'no-store'});
+ if(res.status===401||res.status===429){logout();throw Error(res.status===429?'请等待 30 秒再试':'控制码不正确')}
+ if(!res.ok)throw Error('请求失败 · '+res.status);
+ return await res.json()
+ }finally{clearTimeout(t)}
+}
+async function update(key){
+ if(busy||!pin)return;
+ clearTimeout(timer);busy=true;
+ try{
+ if(key){await api(key);await new Promise(r=>setTimeout(r,160))}
+ const s=await api();if(!pin)return;
+ $('login').hidden=true;$('panel').hidden=false;$('pin').value='';$('status').textContent='● 已连接';$('msg').textContent='';
+ $('view').textContent=s.screen?(s.app==='timetable'?pages[s.page]:apps[s.app]||pages[s.page]):'屏幕已关闭';
+ document.querySelectorAll('#desk,.apps button').forEach(b=>b.setAttribute('aria-current',String(b.dataset.k===s.app)));
+ $('info').textContent=s.app==='desktop'?'已选 · '+Object.values(apps)[1+s.focus]:s.syncing?'同步中…':s.ready?'课表已加载':'等待课表数据';
+ $('wxMode').hidden=s.app!=='weather';
+ if(s.app==='weather')$('info').textContent=s.weather?.configured?'左右切日期 · 确认切时段':'请在下方保存位置';
+ if(s.screen && s.wifi && s.wifi.row>=0){
+  $('view').textContent='Wi-Fi 网络';
+  $('info').textContent=s.wifi.confirm?'请核对设备屏幕，确认后将暂时断开控制':s.wifi.row===s.wifi.saved?'添加或更新网络 · 确认后按屏幕提示配网':'已保存 '+s.wifi.saved+' 个 · 选中第 '+(s.wifi.row+1)+' 个';
+ }
+ $('power').textContent=s.screen?'熄屏':'亮屏';
+ $('light').textContent=(s.auto?'自动 ':'亮度 ')+s.brightness+'%';
+ if(s.weather){
+  const w=s.weather;
+  $('wxClear').hidden=!w.configured;
+  $('boardWeather').textContent=!w.configured?'桌面天气未设置':(w.valid?'桌面 '+w.temp+'°C · '+Math.floor(w.age/60)+' 分钟前更新':'位置已保存')+(w.busy?' · 更新中':w.failed?' · 更新失败，稍后重试':!w.valid?' · 等待更新':'')
+ }
+ $('sd').textContent=!s.sd.mounted?'SD 卡未挂载':s.sd.total?'SD 卡可用 '+(s.sd.free/1073741824).toFixed(2)+' / '+(s.sd.total/1073741824).toFixed(2)+' GiB':'SD 卡已挂载';
+ }catch(e){$('status').textContent='未连接';$('msg').textContent=e.name==='Error'?e.message:'连接超时，请检查 Wi-Fi 和设备地址'}
+ finally{busy=false;if(pin)timer=setTimeout(()=>update(),3000)}
+}
+$('login').onsubmit=e=>{e.preventDefault();pin=$('pin').value;update()};
+$('panel').onclick=e=>{if(e.target.dataset.k)update(e.target.dataset.k)};
+$('logout').onclick=logout;
+// Weather requests are independent of the device client. Never send its headers.
+const wxMsg=text=>$('wxMsg').textContent=text;
+let wxRun=0,wxAbort,wxPoint='',suggestTimer;
+function selectPoint(value){
+ wxPoint=value;$('wxSave').disabled=!value
+}
+async function saveWeather(clear){
+ if(!pin||(!clear&&!wxPoint))return;
+ if(clear&&!confirm('清除设备保存的位置并关闭桌面天气？'))return;
+ const value=clear?'clear':wxPoint;
+ $('wxSave').disabled=true;$('wxClear').disabled=true;
+ try{
+  await api(value,'/api/weather');
+  if(!pin)return;
+  if(clear)clearWeather();
+  wxMsg(clear?'已清除设备位置':'已保存，之后无需打开手机。');
+  update()
+ }catch(e){if(pin)wxMsg('保存失败，请检查设备连接并重试。')}
+ finally{$('wxSave').disabled=!wxPoint;$('wxClear').disabled=false}
+}
+$('wxSave').onclick=()=>saveWeather(false);
+$('wxClear').onclick=()=>saveWeather(true);
+function cityEdited(e){
+ clearTimeout(suggestTimer);
+ ++wxRun;wxAbort?.abort();selectPoint('');$('matches').replaceChildren();$('weatherNow').textContent='';wxMsg('');
+ const value=$('city').value.trim();
+ if(!e.isComposing && value.length>=2 && /[a-zA-Z\u3400-\u9fff]/.test(value))
+  suggestTimer=setTimeout(()=>weather('suggest'),280)
+}
+$('city').oninput=cityEdited;
+$('city').oncompositionend=cityEdited;
+function clearWeather(){
+ clearTimeout(suggestTimer);
+ selectPoint('');++wxRun;wxAbort?.abort();$('city').value='';$('matches').replaceChildren();$('weatherNow').textContent='';wxMsg('')
+}
+let places;
+function normalizePlace(q){
+ // Generated by tools/place_variants.py from names in places.json.gz.
+ const placeChars='乾干亞亚來来侖仑倉仓個个們们倫伦偉伟僕仆儀仪兒儿兗兖內内兩两冊册凱凯別别則则剛刚劍剑務务勝胜勢势勸劝勻匀匯汇區区叢丛吳吴呂吕員员啓启單单國国圍围園园圖图團团堯尧場场塗涂墊垫墾垦壇坛壘垒壢坜壩坝壯壮壺壶壽寿夢梦夾夹婁娄孫孙學学宮宫寧宁審审寬宽寶宝將将尋寻岡冈島岛峽峡崍崃崗岗嵐岚嶗崂嶧峄嶺岭嶼屿巒峦師师庫库廂厢廈厦廟庙廠厂廣广廬庐張张強强彌弥彥彦後后從从復复徵征恆恒愛爱慶庆憑凭應应懷怀揚扬撫抚敘叙於于晉晋暉晖會会東东棗枣棲栖楊杨業业極极榮荣樂乐樅枞樓楼樸朴樹树樺桦橋桥橫横權权欒栾欽钦歷历歸归氹凼涇泾涼凉淥渌淶涞渦涡渾浑湞浈湯汤溝沟溫温溮浉滄沧滎荥滿满漢汉漣涟漵溆潁颍潛潜潤润潯浔澗涧澠渑澤泽澱淀濃浓濟济濰潍濱滨瀏浏瀘泸瀾澜灘滩灣湾灤滦為为烏乌無无煙烟煩烦燈灯營营爐炉爾尔猶犹獅狮獨独獲获獻献琿珲瑤瑶瑪玛環环瓊琼甌瓯甕瓮畢毕當当疇畴疊叠監监盤盘盧卢硯砚碩硕碭砀確确礄硚礦矿祿禄禪禅禮礼稜棱稱称積积窪洼競竞節节範范簡简紅红納纳細细紹绍結结絳绛綏绥經经綠绿維维綿绵線线縉缙縣县績绩織织羅罗義义習习聖圣聞闻聯联聶聂肅肃脫脱腳脚膠胶臘腊臥卧臨临興兴舊旧荊荆莊庄華华萊莱萬万葉叶蒼苍蓋盖蓮莲蔭荫蕪芜蕭萧薊蓟薌芗薩萨藍蓝藺蔺蘄蕲蘆芦蘇苏蘊蕴蘭兰蘿萝衛卫衝冲覺觉觀观訥讷許许詔诏誼谊調调諸诸諾诺謀谋謙谦謝谢謨谟譙谯譜谱讓让豐丰貝贝貞贞貢贡貴贵費费賀贺資资賈贾賓宾賚赉賢贤賽赛贊赞贛赣趙赵車车軍军載载輝辉輪轮輿舆農农連连進进運运達达遙遥遜逊遠远遷迁遼辽邁迈邊边郟郏郵邮鄆郓鄉乡鄒邹鄖郧鄧邓鄭郑鄰邻鄲郸鄴邺釣钓鉛铅銀银銅铜鋒锋鋼钢錢钱錦锦錫锡錯错鎣蓥鎮镇鏡镜鐘钟鐵铁鑲镶鑼锣長长門门開开間间閔闵閣阁閩闽閬阆閻阎關关阪坂陘陉陝陕陰阴陳陈陸陆陽阳隨随隴陇雙双雜杂雞鸡離离雲云電电霧雾靈灵靜静鞏巩韓韩響响頂顶項项順顺頗颇頭头額额類类風风館馆饒饶馬马駐驻騰腾驊骅驛驿鬥斗魚鱼魯鲁鮁鲅鮮鲜鯉鲤鳥鸟鳩鸠鳳凤鳴鸣鴨鸭鶯莺鶴鹤鷹鹰鹼碱鹽盐麗丽麥麦黃黄點点黨党齊齐龍龙龜龟';
+ if(!normalizePlace.map){
+  const map=Object.create(null);
+  for(let i=0;i<placeChars.length;i+=2)map[placeChars[i]]=placeChars[i+1];
+  normalizePlace.map=map
+ }
+ return q.normalize('NFKC').toLowerCase().replace(/[\s·,，.\-\/、>＞]/g,'').replace(/[\u3400-\u9fff]/g,c=>normalizePlace.map[c]||c)
+}
+function findPlaces(rows,query){
+ const q=normalizePlace(query);
+ if(!q)return [];
+ const plain=q.replace(/(自治区|自治州|地区|省|市|区|县|旗)/g,'');
+ const ranked=[];
+ for(const [name,alias,admin1,admin2,en,x,y] of rows){
+  const short=alias||name.replace(/(市|县|区|旗)$/,'');
+  const latin=normalizePlace(en);
+  const path=admin1+admin2+name;
+  const grouped=(admin1+admin2+short).replace(/(自治区|自治州|地区|省|市|区|县|旗)/g,'');
+  const parent=admin2.replace(/(自治州|地区|市|盟)$/,'');
+  const child=!!parent&&(q===admin2||q===parent||q===admin1+admin2||plain===admin1.replace(/省$/,'')+parent);
+  const score=name===q?0:short===q||latin===q?1:
+   path.endsWith(q)||admin1+name===q?2:
+   plain.length>=2&&(grouped.endsWith(plain)||normalizePlace(admin1).replace(/省$/,'')+short===plain)?3:
+   child&&name.endsWith('市')?4:child?5:
+   name.startsWith(q)||latin.startsWith(q)?6:
+   q.length>=2&&name.includes(q)?7:99;
+  if(score<99)ranked.push({score,name,admin1,admin2,latitude:x/100,longitude:y/100})
+ }
+ return ranked.sort((a,b)=>a.score-b.score).slice(0,24)
+}
+function showMatches(items,query,local){
+ wxMsg(items.length?'请选择地点，再点下方保存到设备':'未找到地点，请试试简称、拼音或坐标');
+ for(const p of items){
+  const b=document.createElement('button');b.type='button';
+  b.textContent=[...new Set([p.name,p.admin2,p.admin1,p.country].filter(Boolean))].join(' · ');
+  b.onclick=()=>weather('place',p);$('matches').append(b)
+ }
+ if(local){
+  const more=document.createElement('button');more.type='button';more.textContent='搜索其他地区（联网）';
+  more.onclick=()=>weather('global');$('matches').append(more)
+ }
+}
+async function weather(mode,place){
+ clearTimeout(suggestTimer);
+ selectPoint('');const run=++wxRun;
+ wxAbort?.abort();
+ const ac=wxAbort=new AbortController();
+ const timeout=setTimeout(()=>ac.abort(),26000);
+ const get=async url=>{
+  const res=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:ac.signal,cache:'no-store'});
+  if(!res.ok)throw Error();
+  return res.json()
+ };
+ $('matches').replaceChildren();$('weatherNow').textContent='';wxMsg('正在查询…');
+ try{
+  if(mode==='gps'){
+   if(!window.isSecureContext||!navigator.geolocation){
+    wxMsg('此浏览器要求 HTTPS 定位。可使用下方定位页、输入城市或选 IP 估算。');$('gpsHelp').open=true;return
+   }
+   wxMsg('正在请求手机定位…');
+   const {coords}=await new Promise((yes,no)=>navigator.geolocation.getCurrentPosition(yes,no,{enableHighAccuracy:true,timeout:12000,maximumAge:300000}));
+   place={latitude:coords.latitude,longitude:coords.longitude,name:'手机位置'}
+  }else if(mode==='ip'){
+   const p=await get('https://ipapi.co/json/');
+   place={latitude:p.latitude,longitude:p.longitude,name:(p.city||'未知城市')+' · IP 估算'}
+  }else if(mode==='city'||mode==='global'||mode==='suggest'){
+   const q=$('city').value.trim();
+   if(!q){wxMsg('请输入城市名或纬度,经度');return}
+   const parts=q.match(/^(-?\d+(?:\.\d+)?)\s*[,，]\s*(-?\d+(?:\.\d+)?)$/);
+   if(parts)place={latitude:+parts[1],longitude:+parts[2],name:'指定位置'};
+   else{
+    if(/^[\d.,，+\s-]+$/.test(q)){wxMsg('坐标格式应为 纬度,经度');return}
+    if(mode!=='global'){
+     if(!places){
+      try{places=await get('/places.json')}catch(e){if(ac.signal.aborted)throw e}
+     }
+     if(run!==wxRun)return;
+     const local=Array.isArray(places)?findPlaces(places,q):[];
+     if(local.length){showMatches(local,q,true);return}
+     if(mode==='suggest'){
+      wxMsg(places?'没有本地匹配，点查询可联网搜索':'地名表加载失败，请点查询重试或输入纬度,经度');
+      return
+     }
+    }
+    const list=await get('https://geocoding-api.open-meteo.com/v1/search?language=zh&count=16&name='+encodeURIComponent(q));
+    if(run!==wxRun)return;
+    showMatches(list.results||[],q,false);
+    return
+   }
+  }
+  if(run!==wxRun)return;
+  const {latitude:x,longitude:y,name}=place;
+  if(!Number.isFinite(x)||!Number.isFinite(y)||Math.abs(x)>90||Math.abs(y)>180){wxMsg('位置无效，请检查纬度和经度或手动选择城市');return}
+  if(mode==='place'){
+   $('city').value=name;
+   $('city').blur()
+  }
+  selectPoint(Math.round(Number(x.toFixed(2))*100)+','+Math.round(Number(y.toFixed(2))*100));
+  wxMsg('正在获取天气…');
+  const {current:c}=await get('https://api.open-meteo.com/v1/forecast?latitude='+x.toFixed(2)+'&longitude='+y.toFixed(2)+'&current=temperature_2m,relative_humidity_2m,weather_code&timezone=auto');
+  if(run!==wxRun)return;
+  if(!Number.isFinite(c.temperature_2m)||!Number.isFinite(c.relative_humidity_2m))throw Error();
+  const k=c.weather_code,sky=k===0?'晴':k<=2?'多云':k===3?'阴':k<=48?'雾':k<=57?'毛毛雨':k<=67?'雨':k<=77?'雪':k<=82?'阵雨':k<=86?'阵雪':'雷雨';
+  $('weatherNow').textContent=name+' · '+c.temperature_2m+'°C '+sky;
+  wxMsg('湿度 '+c.relative_humidity_2m+'%  ·  当地 '+c.time.replace('T',' '))
+ }catch(e){
+  if(run===wxRun)wxMsg(mode==='gps'&&!place?'未能定位，请允许位置权限，或选城市、IP 估算。':'查询失败，请检查互联网连接或尝试其他位置。')
+ }finally{clearTimeout(timeout)}
+}
+$('gps').onclick=()=>weather('gps');
+$('ipLocate').onclick=()=>weather('ip');
+$('searchCity').onsubmit=e=>{e.preventDefault();weather('city')};
+</script>
+</html>

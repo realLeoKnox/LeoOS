@@ -1,0 +1,21 @@
+{
+  "ok": true,
+  "data": {
+    "settings": { "semester_start_date": "2026-09-07", "total_weeks": 18 },
+    "context": {
+      "effective_scope": { "major": "示例专业", "grade": "2026级", "class_name": "1班" }
+    },
+    "courses": [
+      {
+        "course_name": "高等数学",
+        "teacher": "张老师",
+        "weekday": 1,
+        "start_time": "08:30",
+        "end_time": "09:50",
+        "location": "A101",
+        "weeks": [1, 2, 3, 4],
+        "changes": [{ "week": 3, "location": "B202" }]
+      }
+    ]
+  }
+}

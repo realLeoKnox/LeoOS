@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>LeoOS · 手机定位</title>
+<style>body{max-width:25rem;margin:10vh auto;padding:1.4rem;background:#060c14;color:#ecf4fa;font:16px/1.6 system-ui}button,input{border:0;border-radius:14px;padding:1rem;width:100%;box-sizing:border-box;font:inherit;margin:.4rem 0}button{background:#75f5c2;color:#102a2c;font-weight:bold}p{color:#acc1ce}</style>
+<h1>手机定位</h1><p>位置仅在此页处理，保留两位小数。复制结果，返回 LeoOS 天气栏粘贴并查询。</p>
+<button id="locate">获取当前位置</button><p role="status" id="msg"></p><input id="point" readonly aria-label="纬度和经度" placeholder="纬度, 经度"><button id="copy" disabled>复制坐标</button>
+<script>
+const $=s=>document.getElementById(s);
+$('locate').onclick=()=>{
+ if(!isSecureContext||!navigator.geolocation){$('msg').textContent='当前环境不支持定位，请用 HTTPS 打开此页或手动选城。';return}
+ $('msg').textContent='正在定位…';
+ navigator.geolocation.getCurrentPosition(({coords:c})=>{
+  $('point').value=c.latitude.toFixed(2)+', '+c.longitude.toFixed(2);
+  $('copy').disabled=false;$('msg').textContent='定位完成';
+ },()=>{$('msg').textContent='定位失败，请检查权限或手动选城。'},{enableHighAccuracy:true,timeout:12000,maximumAge:300000})
+};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('point').value);$('msg').textContent='已复制，请返回控制台'}catch{$('point').select();$('msg').textContent='请长按选中内容复制'}};
+</script></html>
