@@ -1,6 +1,6 @@
 #include "control.h"
 #include "weather.h"
-#include "control_pin.h"
+#include "esp_random.h"
 #include <string.h>
 #include <inttypes.h>
 #include "driver/gpio.h"
@@ -21,6 +21,16 @@ static httpd_handle_t server;
 static QueueHandle_t queue;
 static esp_netif_ip_info_t net;
 static char ip[16],url[32];
+static char boot_pin[9];
+
+// Called by the main task after STA acquires an address, before starting HTTP.
+// The PIN lives in RAM for this boot only, including across Wi-Fi reconnects.
+static void ensure_boot_pin(void){
+    if(boot_pin[0])return;
+    uint32_t value;
+    do { value=esp_random(); } while(value>=4200000000U);
+    snprintf(boot_pin,sizeof boot_pin,"%08" PRIu32,value%100000000U);
+}
 #include "storage.h"
 static int64_t retry,blocked;
 static int failures;
@@ -30,7 +40,7 @@ static portMUX_TYPE lock=portMUX_INITIALIZER_UNLOCKED;
 
 bool control_online(void){return server!=NULL;}
 const char *control_address(void){return server?url:"WiFi offline";}
-const char *control_pin(void){return server?CONTROL_PIN:"--------";}
+const char *control_pin(void){return server?boot_pin:"--------";}
 
 static const struct { const char *name; KeyEvent event; } commands[]={
     {"desktop",{K_DESK,false}},{"timetable",{K_TABLE,false}},{"network",{K_NET,false}},
@@ -111,7 +121,7 @@ static esp_err_t serve(httpd_req_t *r){
     }
     if(esp_timer_get_time()<blocked) return reject(r,"429 Too Many Requests");
     if(httpd_req_get_hdr_value_str(r,"X-Control-Pin",pin,sizeof pin)!=ESP_OK ||
-       strcmp(pin,CONTROL_PIN)){
+       strcmp(pin,boot_pin)){
         if(++failures>=5){blocked=esp_timer_get_time()+30000000;failures=0;}
         return reject(r,"401 Unauthorized");
     }
@@ -164,6 +174,7 @@ void control_poll(QueueHandle_t keys,bool online,int page,int level,bool asleep,
     }
     if(server && info.ip.addr==net.ip.addr && info.netmask.addr==net.netmask.addr) return;
     control_stop();
+    ensure_boot_pin();
     net=info;
     queue=keys;
     snprintf(ip,sizeof ip,IPSTR,IP2STR(&net.ip));

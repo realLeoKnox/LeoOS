@@ -38,7 +38,7 @@ static void log_boot(void){
         snprintf(name,sizeof name,ROOT "/LOGS/BOOT%02d.TXT",i);
         int fd=open(name,O_WRONLY|O_CREAT|O_EXCL,0600);
         if(fd<0){if(errno==EEXIST)continue;return;}
-        int len=snprintf(line,sizeof line,"LeoOS 0.3 / %s / reset %d / SD free %llu bytes\n",
+        int len=snprintf(line,sizeof line,"LeoOS 0.4.0 / %s / reset %d / SD free %llu bytes\n",
                          esp_get_idf_version(),(int)esp_reset_reason(),(unsigned long long)disk.available);
         bool ok=write(fd,line,len)==len && fsync(fd)==0;
         if(close(fd)!=0)ok=false;

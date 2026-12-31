@@ -636,7 +636,7 @@ void app_main(void){
     ESP_ERROR_CHECK(xl9555_init());
     lcd_init();
     ESP_ERROR_CHECK(xTaskCreate(present_task,"lcd_tx",3584,NULL,3,&presenter)==pdPASS?ESP_OK:ESP_ERR_NO_MEM);
-    ESP_LOGI("LeoOS","desktop 0.3 LVGL 8.3.10");
+    ESP_LOGI("LeoOS","desktop 0.4.0 LVGL 8.3.10");
     voice_requests=xQueueCreate(1,sizeof(VoiceRequest));
     voice_replies=xQueueCreate(1,sizeof(VoiceReply));
     if(!voice_requests || !voice_replies)ESP_LOGW("voice","control unavailable");
@@ -645,7 +645,9 @@ void app_main(void){
     boot_portal=net_phase()==NET_PORTAL;
     ESP_ERROR_CHECK(xTaskCreate(download,"fetch",10240,NULL,3,&worker)==pdPASS?ESP_OK:ESP_ERR_NO_MEM);
     TickType_t last=0;
-    bool started=false,attempted=false,first_fetch_done=false;
+    const bool timetable_enabled=CONFIG_TIMETABLE_URL[0] &&
+        strcmp(CONFIG_TIMETABLE_URL,"https://example.invalid/api/timetable")!=0;
+    bool started=false,attempted=false,first_fetch_done=!timetable_enabled;
     time_t prior=0;
     bool was_connected=false;
     LinkState link=NET_WAIT;
@@ -714,10 +716,11 @@ void app_main(void){
             syncing=false;last=tick;dirty=true;
             say(failed?"同步失败":"课表已更新"); notice_at=tick;
         }
+        if(!timetable_enabled)refresh=false;
         if(refresh && (!online || syncing)){
             say(online?"正在同步":"网络未连接");refresh=false;dirty=true;
         }
-        if(online && time_synced() && !syncing &&
+        if(timetable_enabled && online && time_synced() && !syncing &&
             (!attempted || refresh || tick-last>=pdMS_TO_TICKS((failed?2:CONFIG_FETCH_INTERVAL_MIN)*60000))){
             syncing=true;attempted=true;refresh=false;dirty=true;
             xTaskNotify(worker,FETCH_TABLE,eSetBits);
@@ -749,6 +752,12 @@ void app_main(void){
                 screen_dim();
             }
             else if(data_ready) render(t);
+            else if(!timetable_enabled){
+                fb_fill(C_BG);
+                centered(HEIGHT/2-48,"课程表未配置",C_ACC);
+                centered(HEIGHT/2-12,"请在编译时设置课表地址",C_TEXT);
+                centered(HEIGHT/2+28,"KEY3 返回桌面",C_DIM);
+            }
             else{
                 fb_fill(C_BG); label(18,70,"课序   /   TIMETABLE",C_ACC);
                 label(18,111,!online?"正在连接 WiFi":!time_synced()?"正在同步时间":syncing?"正在获取课程表":"获取失败  请稍候",C_TEXT);

@@ -10,6 +10,7 @@ for file in tests/*.c; do
     "$tmp/check"
     echo "PASS $file"
 done
+python3 tests/test_boot_pin.py
 python3 tests/test_weather.py
 python3 tests/test_wifi_poll.py
 python3 tests/test_voice_mcp.py

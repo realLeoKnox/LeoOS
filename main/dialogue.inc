@@ -59,7 +59,7 @@ static void handle_mcp(esp_transport_handle_t w,const char *sid,cJSON *root,bool
         cJSON_AddObjectToObject(caps,"tools");
         cJSON *info=cJSON_AddObjectToObject(res,"serverInfo");
         cJSON_AddStringToObject(info,"name","esp32_timetable");
-        cJSON_AddStringToObject(info,"version","2.6.0-timetable");
+        cJSON_AddStringToObject(info,"version","0.4.0");
     }else if(!strcmp(method,"tools/list")){
         cJSON *res=cJSON_AddObjectToObject(rpc,"result");
         cJSON *tools=cJSON_AddArrayToObject(res,"tools");

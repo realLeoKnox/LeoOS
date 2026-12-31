@@ -93,7 +93,7 @@ static int request(bool activate,cJSON **result){
     char payload[768];
     snprintf(payload,sizeof payload,"{\"version\":2,\"language\":\"zh-CN\",\"flash_size\":16777216,"
         "\"mac_address\":\"%s\",\"uuid\":\"%s\",\"chip_model_name\":\"esp32s3\","
-        "\"application\":{\"name\":\"esp32_timetable\",\"version\":\"2.6.0-timetable\",\"idf_version\":\"%s\"},"
+        "\"application\":{\"name\":\"esp32_timetable\",\"version\":\"0.4.0\",\"idf_version\":\"%s\"},"
         "\"board\":{\"type\":\"atk-dnesp32s3\",\"name\":\"atk-dnesp32s3\",\"manufacturer\":\"alientek\",\"mac\":\"%s\"}}",
         mac,id,esp_get_idf_version(),mac);
     Reply reply={.data=heap_caps_calloc(1,16384,MALLOC_CAP_SPIRAM)};
@@ -106,7 +106,7 @@ static int request(bool activate,cJSON **result){
     esp_http_client_set_header(h,"Activation-Version","1");
     esp_http_client_set_header(h,"Device-Id",mac);
     esp_http_client_set_header(h,"Client-Id",id);
-    esp_http_client_set_header(h,"User-Agent","atk-dnesp32s3/2.6.0-timetable");
+    esp_http_client_set_header(h,"User-Agent","atk-dnesp32s3/0.4.0");
     esp_http_client_set_header(h,"Accept-Language","zh-CN");
     esp_http_client_set_post_field(h,activate?"{}":payload,activate?2:strlen(payload));
     esp_err_t err=esp_http_client_perform(h);

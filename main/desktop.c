@@ -104,7 +104,7 @@ static void status_bar(const DesktopState *s){
     for(int c=0;c<5;c++)for(int j=0;j<7;j++)for(int i=0;i<5;i++)
         if(logo[c][j]&(16>>i))box(13+c*13+i*2,11+j*2,2,2,c<3?white:accent);
     if(s->weather.configured)weather_bar(&s->weather);
-    else if(!s->portrait)TYPE(85,10,"v0.3",8,16,meta,dim);
+    else if(!s->portrait)TYPE(85,10,"v0.4.0",8,16,meta,dim);
     lv_color_t signal=s->link==NET_UP?accent:s->link==NET_LOST?lv_color_hex(UI_ALERT):dim;
     int shift=s->portrait?80:0;
     bool compact=s->portrait && s->weather.configured;

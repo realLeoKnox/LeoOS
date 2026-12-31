@@ -1,5 +1,9 @@
 # LeoOS
 
+[下载 v0.4.0 固件](https://github.com/realLeoKnox/LeoOS/releases/tag/v0.4.0) · [烧录与保留配置升级](docs/FLASHING.md)
+
+**已有设备请先看升级说明。** 完整镜像会清除设备保存的 Wi-Fi 和天气位置。
+
 一块 ESP32-S3、一块 2.4 英寸屏幕，就能在桌上看下一节课、查未来六小时的降水概率，或直接说“打开天气”。LeoOS 把九个应用编译在同一份固件里。日常操作可以用板载按键、离线语音或手机浏览器完成。
 
 ![LeoOS 第一页、第二页与逐小时天气](docs/images/launcher.png)
@@ -46,7 +50,7 @@ idf.py -B voicebuild menuconfig
 
 依赖脚本会下载并适配固定版本的语音、音频和 DSP 组件。已有工程升级时保留原来的 `sdkconfig`，跳过 `set-target`。
 
-**要启用课表同步**，在 `Timetable display → Timetable API URL` 中设置自己的 HTTPS 接口。仓库默认值为 `https://example.invalid/api/timetable`。未配置时可以使用桌面和其他应用，课表同步会报错并重试。仓库不包含个人课表或后端服务。
+**要启用课表同步**，在 `Timetable display → Timetable API URL` 中设置自己的 HTTPS 接口。仓库默认值为 `https://example.invalid/api/timetable`。未配置时课表显示未配置，跳过同步，其他应用仍可使用。仓库不包含个人课表或后端服务。
 
 [示例 JSON](examples/timetable.json) · [课表字段说明](docs/GUIDE.md#课表接口)
 
@@ -83,7 +87,7 @@ idf.py -B voicebuild -p /dev/ttyUSB0 flash monitor
 - **局域网**　手机控制页由开发板提供。HTTP 使用明文，建议只在可信网络下使用，避免直接映射到公网。BLE 当前用于配网。
 - **语音**　唤醒词和固定口令在本地处理。进入云端对话后，小智可接收语音及所调用工具返回的课程或天气信息。
 - **天气**　位置经确认后写入 NVS。设备向 [Open-Meteo](https://open-meteo.com/) 请求天气，坐标保留两位小数。可在手机端清除位置。
-- **构建产物**　课表地址和控制码会编入固件。不要上传私人固件、`sdkconfig`、设备日志或真实课表响应。
+- **构建产物**　自定义课表地址会编入固件。设备每次开机首次联网时随机生成 8 位控制码，断网重连保持不变，重启后长按 BOOT 查看新码。不要上传私人固件、`sdkconfig`、设备日志或真实课表响应。
 
 ## 开发文档
 
